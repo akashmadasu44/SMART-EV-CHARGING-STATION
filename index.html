@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure EV Station</title>
+    <style>
+        :root { --blue: #0984e3; --green: #00b894; --dark: #2d3436; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #dfe6e9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .container { background: white; padding: 30px; border-radius: 25px; box-shadow: 0 15px 35px rgba(0,0,0,0.2); width: 100%; max-width: 380px; text-align: center; }
+        
+        /* UI Sections */
+        #login-section, #dash-section { display: none; }
+        
+        /* Inputs & Buttons */
+        input { width: 100%; padding: 12px; margin: 10px 0; border: 1px solid #ccc; border-radius: 10px; box-sizing: border-box; font-size: 1rem; }
+        .btn { width: 100%; padding: 15px; border: none; border-radius: 12px; font-weight: bold; cursor: pointer; transition: 0.3s; margin: 10px 0; font-size: 1rem; }
+        .btn-primary { background: var(--blue); color: white; }
+        .btn-outline { background: #f1f2f6; color: var(--dark); border: 1px solid #ddd; }
+        
+        /* Timer & Status */
+        .timer { font-size: 3.5rem; font-weight: bold; color: var(--blue); margin: 20px 0; font-family: monospace; }
+        .status-badge { padding: 8px 15px; border-radius: 20px; font-weight: bold; display: inline-block; margin-bottom: 15px; }
+        .status-ready { background: #e3fcef; color: var(--green); }
+        .status-busy { background: #fff2e0; color: #e67e22; }
+        
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        #qr-container { background: #f9f9f9; padding: 15px; border-radius: 15px; margin-top: 15px; border: 1px dashed #ccc; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="login-section">
+        <h2 style="color: var(--dark);">Admin Access</h2>
+        <p style="color: #636e72;">Please enter credentials to unlock</p>
+        <input type="password" id="admin-email" placeholder="Admin ID (Email)">
+        <input type="password" id="admin-pass" placeholder="Secret Key">
+        <button class="btn btn-primary" onclick="handleLogin()">Unlock Dashboard</button>
+        <p id="error-msg" style="color: #d63031; font-size: 13px;"></p>
+    </div>
+
+    <div id="dash-section">
+        <div id="status-pill" class="status-badge status-ready">SYSTEM READY</div>
+        
+        <div id="timer-display" style="display: none;">
+            <p style="margin:0; color: #636e72;">Charging ends in:</p>
+            <div class="timer" id="timer-val">00:00</div>
+        </div>
+
+        <div id="controls">
+            <h3 style="margin-top: 0;">Select Plan</h3>
+            <div class="grid">
+                <button class="btn btn-outline" onclick="showQR(1, 2)">1 Min (₹2)</button>
+                <button class="btn btn-outline" onclick="showQR(5, 10)">5 Min (₹10)</button>
+                <button class="btn btn-outline" onclick="showQR(10, 20)">10 Min (₹20)</button>
+                <button class="btn btn-outline" onclick="showQR(30, 60)">30 Min (₹60)</button>
+            </div>
+        </div>
+
+        <div id="qr-container" style="display: none;">
+            <img id="qr-img" src="" style="width: 180px;">
+            <p id="qr-text" style="font-weight: bold; margin: 10px 0;"></p>
+            <button class="btn btn-primary" onclick="triggerRelay()">Payment Verified - Start</button>
+        </div>
+
+        <button onclick="handleLogout()" style="background: none; border: none; color: #b2bec3; cursor: pointer; margin-top: 25px; font-size: 0.8rem;">Logout & Lock</button>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+    import { getDatabase, ref, onValue, update } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyD5UoqGRVg04fH7vPBL1TePORZ-cyvl7pU",
+        authDomain: "test-35dc7.firebaseapp.com",
+        databaseURL: "https://test-35dc7-default-rtdb.firebaseio.com",
+        projectId: "test-35dc7",
+        appId: "1:489790183438:web:e469cdfabecc1d1ea6045f"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+    let selectedMins = 0;
+    let timerInterval;
+
+    // AUTH OBSERVER: This controls which section is visible
+    onAuthStateChanged(auth, (user) => {
+        if (user) {
+            document.getElementById('login-section').style.display = 'none';
+            document.getElementById('dash-section').style.display = 'block';
+            startListening();
+        } else {
+            document.getElementById('login-section').style.display = 'block';
+            document.getElementById('dash-section').style.display = 'none';
+        }
+    });
+
+    window.handleLogin = () => {
+        const email = document.getElementById('admin-email').value;
+        const pass = document.getElementById('admin-pass').value;
+        signInWithEmailAndPassword(auth, email, pass).catch(err => {
+            document.getElementById('error-msg').innerText = "Incorrect ID or Key";
+        });
+    };
+
+    window.handleLogout = () => signOut(auth);
+
+    function startListening() {
+        onValue(ref(db, 'charging_station_01'), (snapshot) => {
+            const data = snapshot.val();
+            if(!data) return;
+
+            const pill = document.getElementById('status-pill');
+            const timerUI = document.getElementById('timer-display');
+            const controls = document.getElementById('controls');
+            const qrBox = document.getElementById('qr-container');
+
+            if(data.command === "ON") {
+                pill.innerText = "⚡ CHARGING";
+                pill.className = "status-badge status-busy";
+                controls.style.display = "none";
+                qrBox.style.display = "none";
+                timerUI.style.display = "block";
+                startCountdown(data.duration);
+            } else {
+                pill.innerText = "SYSTEM READY";
+                pill.className = "status-badge status-ready";
+                controls.style.display = "block";
+                timerUI.style.display = "none";
+                clearInterval(timerInterval);
+            }
+        });
+    }
+
+    function startCountdown(mins) {
+        clearInterval(timerInterval);
+        let seconds = mins * 60;
+        const display = document.getElementById('timer-val');
+        
+        timerInterval = setInterval(() => {
+            let m = Math.floor(seconds / 60);
+            let s = seconds % 60;
+            display.innerText = `${m < 10 ? '0'+m : m}:${s < 10 ? '0'+s : s}`;
+            if (--seconds < 0) clearInterval(timerInterval);
+        }, 1000);
+    }
+
+    window.showQR = (m, amt) => {
+        selectedMins = m;
+        const upi = `upi://pay?pa=85229879283@axl&pn=EV_Station&am=${amt}&cu=INR`;
+        document.getElementById('qr-img').src = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upi)}`;
+        document.getElementById('qr-text').innerText = `Pay ₹${amt} for ${m} Min`;
+        document.getElementById('qr-container').style.display = "block";
+    };
+
+    window.triggerRelay = () => {
+        update(ref(db, 'charging_station_01'), {
+            command: "ON",
+            duration: selectedMins
+        });
+    };
+</script>
+</body>
+</html>
